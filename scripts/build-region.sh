@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
 # Builds one region's routing graph and map file with its outline from the plan.
-# Usage: build-region.sh PLAN_DIR SLUG EXTRACT_DIR OUT_DIR
+# Usage: build-region.sh PLAN_DIR SLUG PIECE_FILE OUT_DIR
 set -euo pipefail
 plan=$1
 slug=$2
-extracts=$3
+piece=$3
 out=$4
-here=$(dirname "$0")
-# shellcheck source=scripts/common.sh
-. "$here/common.sh"
 
 entry=$(jq --arg slug "$slug" '.regions[] | select(.slug == $slug)' "$plan/regions.json")
 planet=$(jq -r '.planet' "$plan/regions.json")
@@ -17,16 +14,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
 
-inputs=()
-while read -r url; do
-  inputs+=("$extracts/$(extract_name "$url")")
-done < <(jq -r '.extracts[]' <<<"$entry")
-osm_date=$(osmium fileinfo -g header.option.osmosis_replication_timestamp "${inputs[0]}" || true)
-
-# Neighbouring extracts overlap at borders. Valhalla aborts on the duplicates, so they are merged into one file first.
-osmium merge --overwrite -o "$work/merged.osm.pbf" "${inputs[@]}"
-osmium extract --overwrite -s smart -p "$plan/outlines/$slug.routing.geojson" -o "$work/input.osm.pbf" "$work/merged.osm.pbf"
-rm "$work/merged.osm.pbf"
+osm_date=$(osmium fileinfo -g header.option.osmosis_replication_timestamp "$piece" || true)
+osmium extract --overwrite -s smart -S types=multipolygon,boundary -p "$plan/outlines/$slug.routing.geojson" \
+  -o "$work/input.osm.pbf" "$piece"
 
 valhalla_build_config \
   --mjolnir-tile-dir "$work/tiles" \

@@ -12,12 +12,14 @@ from pathlib import Path
 
 from shapely import make_valid
 from shapely.affinity import scale
-from shapely.geometry import mapping, shape
+from shapely.geometry import box, mapping, shape
 from shapely.ops import unary_union
 
 INDEX = "https://download.geofabrik.de/index-v1.json"
 PLANET_INDEX = "https://btrfs.openfreemap.com/files.txt"
 PLANET_BASE = "https://btrfs.openfreemap.com/"
+# The weekly planet in the AWS Open Data programme, which pays for its downloads.
+OSM_PLANET = "https://osm-pds.s3.amazonaws.com/planet-latest.osm.pbf"
 USER_AGENT = "openmaps-data (https://github.com/open-maps/openmaps-data)"
 
 # Larger extracts are split into their Geofabrik subregions, keeping each build and file well within runner and release limits.
@@ -35,7 +37,11 @@ BATCH_BYTES = 3_000_000_000
 BATCH_REGIONS = 25
 BAND_DEGREES = 5
 SIZE_REQUESTS = 8
-FETCH_BYTES = 4_000_000_000
+# Geofabrik sizes of the regions in one piece of the world, which each of its builds downloads in routing form.
+PIECE_BYTES = 9_000_000_000
+# osmium needs about 4 GB of memory per piece it cuts from the world, as much as its largest node ID demands.
+PIECES_PER_CUT = 3
+ORI_MARGIN_KM = 2
 # The regions of the open-road-incidents server, which routes cars across all of them in one graph. Keep in step with its graph.regions.
 ORI_COUNTRIES = {
     "austria",
@@ -57,6 +63,7 @@ ORI_COUNTRIES = {
     "wales",
 }
 KM_PER_DEGREE = 111.32
+WORLD = box(-180, -90, 180, 90)
 
 
 # GitHub's runners have no IPv6 route, and urllib does not fall back to IPv4 by itself.
@@ -140,7 +147,7 @@ def sizes_of(urls):
 
 
 def batched(entries, regions, sizes):
-    """Groups neighbouring regions so each build job downloads the extracts they share once."""
+    """Groups neighbouring regions into build jobs."""
     groups = {}
     for entry in entries:
         groups.setdefault((entry["continent"], regions[entry["id"]]["parent"] or ""), []).append(entry)
@@ -154,7 +161,7 @@ def batched(entries, regions, sizes):
         )
         current, total = [], 0
         for entry in members:
-            size = sizes[entry["extracts"][0]]
+            size = sizes[regions[entry["id"]]["pbf"]]
             if current and (total + size > BATCH_BYTES or len(current) >= BATCH_REGIONS):
                 batches.append(current)
                 current, total = [], 0
@@ -162,28 +169,22 @@ def batched(entries, regions, sizes):
             total += size
         if current:
             batches.append(current)
-    return [
-        {
-            "id": f"{number:03d}",
-            "regions": [entry["slug"] for entry in batch],
-            "extracts": sorted({url for entry in batch for url in entry["extracts"]}),
-        }
-        for number, batch in enumerate(batches)
-    ]
+    return batches
 
 
-def fetch_groups(sizes):
-    """Splits all extracts into download jobs of similar size, each extract downloaded once."""
-    groups, current, total = [], [], 0
-    for url in sorted(sizes, key=sizes.get, reverse=True):
-        if current and total + sizes[url] > FETCH_BYTES:
-            groups.append(current)
+def pieces_of(batches, regions, sizes):
+    """Groups neighbouring batches into pieces of the world, which their builds download instead of the whole world."""
+    pieces, current, total = [], [], 0
+    for batch in batches:
+        size = sum(sizes[regions[entry["id"]]["pbf"]] for entry in batch)
+        if current and (total + size > PIECE_BYTES or batch[0]["continent"] != current[0][0]["continent"]):
+            pieces.append(current)
             current, total = [], 0
-        current.append(url)
-        total += sizes[url]
+        current.append(batch)
+        total += size
     if current:
-        groups.append(current)
-    return [{"id": f"{number:03d}", "extracts": group} for number, group in enumerate(groups)]
+        pieces.append(current)
+    return pieces
 
 
 def in_countries(region, regions, countries):
@@ -192,6 +193,14 @@ def in_countries(region, regions, countries):
             return True
         region = regions[region]["parent"]
     return False
+
+
+def write_outline(path, geometry):
+    """Writes [geometry] as GeoJSON, cut at the antimeridian and the poles, which osmium refuses to go beyond."""
+    clipped = geometry.intersection(WORLD)
+    parts = getattr(clipped, "geoms", [clipped])
+    geometry = unary_union([part for part in parts if part.geom_type in ("Polygon", "MultiPolygon")])
+    path.write_text(json.dumps({"type": "Feature", "properties": {}, "geometry": mapping(geometry)}))
 
 
 def main():
@@ -222,22 +231,19 @@ def main():
             children.setdefault(info["parent"], []).append(region)
 
     selected = choose(regions, children, only)
-    # Neighbours come from all regions chosen for the world, so a single region built alone still gets its margin.
     world = selected if not only else choose(regions, children, set())
     planet_url, map_version = latest_planet()
 
     outlines = args.out / "outlines"
     outlines.mkdir(parents=True, exist_ok=True)
     entries = []
+    routing_areas = {}
     for region in selected:
         info = regions[region]
         slug = region.replace("/", "_")
-        routing_area = buffered(info["shape"], ROUTING_MARGIN_KM)
-        map_area = buffered(info["shape"], MAP_MARGIN_KM)
-        neighbours = [other for other in world if other != region and regions[other]["shape"].intersects(routing_area)]
-        for kind, geometry in (("routing", routing_area), ("map", map_area)):
-            feature = {"type": "Feature", "properties": {}, "geometry": mapping(geometry)}
-            (outlines / f"{slug}.{kind}.geojson").write_text(json.dumps(feature))
+        routing_areas[slug] = buffered(info["shape"], ROUTING_MARGIN_KM)
+        write_outline(outlines / f"{slug}.routing.geojson", routing_areas[slug])
+        write_outline(outlines / f"{slug}.map.geojson", buffered(info["shape"], MAP_MARGIN_KM))
         west, south, east, north = info["shape"].bounds
         entries.append(
             {
@@ -247,29 +253,43 @@ def main():
                 "continent": continent_of(region, regions),
                 "bbox": [round(value, 4) for value in (west, south, east, north)],
                 "outline": mapping(info["shape"].simplify(0.01, preserve_topology=True)),
-                "extracts": [info["pbf"]] + [regions[other]["pbf"] for other in neighbours],
             }
         )
 
-    ori = sorted(
-        regions[region]["pbf"] for region in world if args.ori and in_countries(region, regions, ORI_COUNTRIES)
-    )
-    sizes = sizes_of(sorted({url for entry in entries for url in entry["extracts"]} | set(ori)))
-    batches = batched(entries, regions, sizes)
-    fetches = fetch_groups(sizes)
+    sizes = sizes_of(sorted(regions[entry["id"]]["pbf"] for entry in entries))
+    batches, pieces = [], []
+    for piece_number, piece in enumerate(pieces_of(batched(entries, regions, sizes), regions, sizes)):
+        piece_id = f"{piece_number:03d}"
+        slugs = [entry["slug"] for batch in piece for entry in batch]
+        write_outline(outlines / f"piece-{piece_id}.geojson", unary_union([routing_areas[slug] for slug in slugs]))
+        pieces.append(piece_id)
+        for batch in piece:
+            batches.append(
+                {"id": f"{len(batches):03d}", "piece": piece_id, "regions": [entry["slug"] for entry in batch]}
+            )
+    ori = [region for region in world if args.ori and in_countries(region, regions, ORI_COUNTRIES)]
+    if ori:
+        area = buffered(unary_union([regions[region]["shape"] for region in ori]), ORI_MARGIN_KM)
+        write_outline(outlines / "piece-ori.geojson", area)
+        pieces.append("ori")
+    cuts = [
+        {"id": f"{number:03d}", "pieces": pieces[start : start + PIECES_PER_CUT]}
+        for number, start in enumerate(range(0, len(pieces), PIECES_PER_CUT))
+    ]
 
     plan = {
         "date": date.today().isoformat(),
         "planet": planet_url,
+        "osmPlanet": OSM_PLANET,
         "mapVersion": map_version,
         "regions": entries,
         "batches": batches,
-        "fetches": fetches,
-        "ori": ori,
+        "cuts": cuts,
+        "ori": bool(ori),
     }
     (args.out / "regions.json").write_text(json.dumps(plan))
     print(f"{len(entries)} regions in {len(batches)} batches, map version {map_version}")
-    print(f"{len(fetches)} fetch jobs for {sum(sizes.values()) / 1e9:.0f} GB of extracts")
+    print(f"{len(pieces)} pieces cut by {len(cuts)} jobs")
 
 
 if __name__ == "__main__":

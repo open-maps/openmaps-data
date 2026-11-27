@@ -17,22 +17,12 @@ roads_filter=(
   w/route=ferry
   r/type=restriction
 )
-# GitHub refuses release files of 2 GiB or more.
-part_size=1900M
-
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/roads" "$work/out"
-jq -r '.ori[]' "$plan/regions.json" | while read -r url; do
-  name=$(extract_name "$url")
-  gh release download "$staging" --pattern "$name" --dir "$work"
-  osmium tags-filter --overwrite -o "$work/roads/$name" "$work/$name" "${roads_filter[@]}"
-  rm "$work/$name"
-done
-
-# Neighbouring extracts overlap at borders. Valhalla aborts on the duplicates, so they are merged into one file first.
-osmium merge --overwrite -o "$work/roads.osm.pbf" "$work"/roads/*.osm.pbf
-rm -rf "$work/roads"
+mkdir -p "$work/out"
+download_parts "$staging" piece-ori.osm.pbf "$work/piece.osm.pbf"
+osmium tags-filter --overwrite -o "$work/roads.osm.pbf" "$work/piece.osm.pbf" "${roads_filter[@]}"
+rm "$work/piece.osm.pbf"
 valhalla_build_config \
   --mjolnir-tile-dir "$work/tiles" \
   --mjolnir-tile-extract "$work/valhalla_tiles.tar" \
