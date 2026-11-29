@@ -18,8 +18,8 @@ from shapely.ops import unary_union
 INDEX = "https://download.geofabrik.de/index-v1.json"
 PLANET_INDEX = "https://btrfs.openfreemap.com/files.txt"
 PLANET_BASE = "https://btrfs.openfreemap.com/"
-# The weekly planet in the AWS Open Data programme, which pays for its downloads.
-OSM_PLANET = "https://osm-pds.s3.amazonaws.com/planet-latest.osm.pbf"
+# The weekly planets in the AWS Open Data programme, which pays for their downloads.
+OSM_BUCKET = "https://osm-pds.s3.amazonaws.com/"
 USER_AGENT = "openmaps-data (https://github.com/open-maps/openmaps-data)"
 
 # Larger extracts are split into their Geofabrik subregions, keeping each build and file well within runner and release limits.
@@ -89,6 +89,18 @@ def latest_planet():
     planets = sorted(line for line in lines if re.fullmatch(r"areas/planet/[^/]+/tiles\.pmtiles", line))
     path = planets[-1]
     return PLANET_BASE + path, path.split("/")[2]
+
+
+def latest_osm_planet():
+    """The newest dated planet and its size. A dated file never changes, unlike planet-latest, which is replaced weekly."""
+    year = date.today().year
+    planets = []
+    for prefix in (year - 1, year):
+        with fetch(f"{OSM_BUCKET}?list-type=2&prefix={prefix}/") as response:
+            listing = response.read().decode()
+        planets += re.findall(r"<Key>(\d{4}/planet-\d{6}\.osm\.pbf)</Key>.*?<Size>(\d+)</Size>", listing)
+    key, size = max(planets)
+    return OSM_BUCKET + key, int(size)
 
 
 def buffered(geometry, km):
@@ -233,6 +245,7 @@ def main():
     selected = choose(regions, children, only)
     world = selected if not only else choose(regions, children, set())
     planet_url, map_version = latest_planet()
+    osm_planet, osm_planet_bytes = latest_osm_planet()
 
     outlines = args.out / "outlines"
     outlines.mkdir(parents=True, exist_ok=True)
@@ -280,7 +293,8 @@ def main():
     plan = {
         "date": date.today().isoformat(),
         "planet": planet_url,
-        "osmPlanet": OSM_PLANET,
+        "osmPlanet": osm_planet,
+        "osmPlanetBytes": osm_planet_bytes,
         "mapVersion": map_version,
         "regions": entries,
         "batches": batches,

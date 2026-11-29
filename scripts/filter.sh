@@ -9,6 +9,8 @@ here=$(dirname "$0")
 . "$here/common.sh"
 
 planet=$(jq -r '.osmPlanet' "$plan/regions.json")
+planet_bytes=$(jq -r '.osmPlanetBytes' "$plan/regions.json")
+chunk_bytes=$((1024 * 1024 * 1024))
 user_agent="openmaps-data (https://github.com/open-maps/openmaps-data)"
 
 # Ways and relations Valhalla reads for cars, bikes and walking, plus the boundaries it takes country rules from.
@@ -28,11 +30,38 @@ routing_filter=(
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+fetch_chunk() {
+  curl -4 -fsS --retry 10 --retry-all-errors -A "$user_agent" -r "$1-$(($1 + chunk_bytes - 1))" -o "$2" "$planet"
+}
+
+# S3 resets a connection that is left unread for a while, which a single stream suffers whenever osmium falls behind.
+# The planet comes in chunks on disk instead, each retried on its own, with the next one loading while osmium reads.
+planet_chunks() {
+  local offset=0 next pid="" dir
+  dir=$(mktemp -d -p "$work")
+  fetch_chunk 0 "$dir/chunk" || return 1
+  while ((offset < planet_bytes)); do
+    next=$((offset + chunk_bytes))
+    if ((next < planet_bytes)); then
+      fetch_chunk "$next" "$dir/chunk.next" &
+      pid=$!
+    fi
+    cat "$dir/chunk" || return 1
+    if ((next < planet_bytes)); then
+      wait "$pid" || return 1
+      mv "$dir/chunk.next" "$dir/chunk"
+    fi
+    if ((next / chunk_bytes % 10 == 0)); then echo "$((next / chunk_bytes)) of $((planet_bytes / chunk_bytes)) GiB" >&2; fi
+    offset=$next
+  done
+  rm -r "$dir"
+}
+
 # A runner has too little disk for the planet, so every pass reads it as a stream and a broken one starts over.
 stream_planet() {
   local attempt
   for attempt in 1 2 3; do
-    if curl -4 -fsSL -A "$user_agent" "$planet" | "$@"; then
+    if planet_chunks | "$@"; then
       return 0
     fi
     echo "::warning::Pass over the planet failed, attempt $attempt"
