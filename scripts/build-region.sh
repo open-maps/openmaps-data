@@ -40,4 +40,4 @@ file_info() {
 }
 jq -n --argjson entry "$entry" --arg osmDate "$osm_date" --arg mapVersion "$map_version" \
   --argjson map "$(file_info "$out/$slug.pmtiles")" --argjson routing "$(file_info "$out/$slug.valhalla.tar.zst")" \
-  '$entry | del(.extracts) | . + {osmDate: $osmDate, mapVersion: $mapVersion, map: $map, routing: $routing}' >"$out/$slug.json"
+  '$entry + {osmDate: $osmDate, mapVersion: $mapVersion, map: $map, routing: $routing}' >"$out/$slug.json"

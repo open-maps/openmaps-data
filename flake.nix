@@ -18,7 +18,10 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = with pkgs; [
-            (python3.withPackages (p: [ p.shapely ]))
+            (python3.withPackages (p: [
+              p.duckdb
+              p.shapely
+            ]))
             curl
             gh
             jq

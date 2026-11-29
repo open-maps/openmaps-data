@@ -1,4 +1,4 @@
-"""Writes the manifests, publishes this week's releases and deletes the ones nothing points to any more."""
+"""Writes index.json, publishes this week's releases and deletes the ones nothing points to any more."""
 
 import argparse
 import json
@@ -37,15 +37,12 @@ def fetch_json(url):
 
 
 def previous_week():
-    """The last published index and its regions by continent, empty before the first run."""
+    """Last week's regions by id, empty before the first run."""
     try:
         index = fetch_json(f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/latest/download/{INDEX}")
     except OSError:
-        return {}, {}
-    regions = {}
-    for continent, url in index["continents"].items():
-        regions[continent] = {region["id"]: region for region in fetch_json(url)["regions"]}
-    return index, regions
+        return {}
+    return {region["id"]: region for region in index.get("regions", [])}
 
 
 def fragments(tag, directory):
@@ -73,48 +70,43 @@ def main():
     args = parser.parse_args()
     plan = json.loads((args.plan / "regions.json").read_text())
     date = plan["date"]
-    previous_index, by_continent = previous_week()
+    # Regions no longer in the world, such as a country now split into its states, are dropped.
+    regions = {region_id: region for region_id, region in previous_week().items() if region_id in plan["world"]}
 
-    planned = {}
-    for region in plan["regions"]:
-        planned.setdefault(region["continent"], []).append(region["id"])
-
-    manifest_urls = dict(previous_index.get("continents", {}))
-    for continent, region_ids in sorted(planned.items()):
-        tag = f"{continent}-{date}"
-        regions = by_continent.setdefault(continent, {})
+    tags = sorted({f"{region['release']}-{date}" for region in plan["regions"]})
+    built = {}
+    for tag in tags:
         with tempfile.TemporaryDirectory() as directory:
-            built = fragments(tag, Path(directory))
-        for region_id in region_ids:
-            region = built.get(region_id)
-            if region is not None:
-                for kind in ("map", "routing"):
-                    region[kind]["url"] = download_url(tag, region[kind]["name"])
-                regions[region_id] = region
-            elif region_id in regions:
-                print(f"::warning::{region_id} failed, keeping its build from {regions[region_id]['osmDate']}")
-            else:
-                print(f"::warning::{region_id} failed and has no earlier build")
-        name = f"manifest-{continent}.json"
-        upload(
-            tag,
-            name,
-            {"continent": continent, "date": date, "regions": sorted(regions.values(), key=lambda r: r["id"])},
-        )
+            built[tag] = fragments(tag, Path(directory))
+    for planned in plan["regions"]:
+        tag = f"{planned['release']}-{date}"
+        region = built[tag].get(planned["id"])
+        if region is not None:
+            for kind in ("map", "routing"):
+                region[kind]["url"] = download_url(tag, region[kind]["name"])
+            regions[planned["id"]] = region
+        elif planned["id"] in regions:
+            print(f"::warning::{planned['id']} failed, keeping its build from {regions[planned['id']]['osmDate']}")
+        else:
+            print(f"::warning::{planned['id']} failed and has no earlier build")
+    for tag in tags:
         gh("release", "edit", tag, "--draft=false", "--latest=false")
-        manifest_urls[continent] = download_url(tag, name)
 
     world_tag = f"world-{date}"
     world = json.loads((args.overview / "world.json").read_text())
     world["map"]["url"] = download_url(world_tag, world["map"]["name"])
-    index = {"date": date, "mapVersion": plan["mapVersion"], "overview": world["map"], "continents": manifest_urls}
+    index = {
+        "date": date,
+        "mapVersion": plan["mapVersion"],
+        "overview": world["map"],
+        "regions": sorted(regions.values(), key=lambda region: region["id"]),
+    }
     upload(world_tag, INDEX, index)
     gh("release", "edit", world_tag, "--draft=false", "--latest")
 
-    referenced = {world_tag, *map(tag_of, manifest_urls.values())}
-    for regions in by_continent.values():
-        for region in regions.values():
-            referenced.update(tag_of(region[kind]["url"]) for kind in ("map", "routing"))
+    referenced = {world_tag}
+    for region in regions.values():
+        referenced.update(tag_of(region[kind]["url"]) for kind in ("map", "routing"))
     listed = json.loads(gh("release", "list", "--limit", "1000", "--json", "tagName,isDraft"))
     # open-road-incidents fetches the newest published graph, so it stays until a newer one is out.
     published_ori = sorted(r["tagName"] for r in listed if r["tagName"].startswith("ori-") and not r["isDraft"])

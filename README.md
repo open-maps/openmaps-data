@@ -9,25 +9,28 @@ Each region comes as two files:
 
 `world.pmtiles` holds the whole world up to zoom 7.
 
-The app reads `index.json` from the latest release, which links one manifest per continent. Each manifest lists the regions with their outline, sizes, SHA-256 checksums and the date of their OpenStreetMap data.
+The app reads `index.json` from the latest release. It lists every region with its country, outline, file sizes, SHA-256 checksums and the date of its OpenStreetMap data. Region ids are ISO 3166 codes such as `lu` or `de-by`, or `r` and the OSM relation id where a boundary has no code.
 
 ## How a run works
 
-1. `scripts/plan.py` chooses about 420 regions from the outlines of the [Geofabrik](https://download.geofabrik.de) extracts. It splits extracts over 1.5 GB into their subregions and leaves out groupings such as "alps".
-2. `scripts/filter.sh` streams the weekly planet from the [AWS Open Data](https://registry.opendata.aws/osm/) bucket three times, as a runner has too little disk to keep it. It keeps what routing needs and stores it in a temporary release.
-3. Cut jobs split that routing world into pieces of neighbouring regions, three per job, as each piece takes about 4 GB of memory.
-4. Build jobs take batches of neighbouring regions from their piece. They build each routing graph from its region plus the margin, and cut its map from the OpenFreeMap planet.
-5. `scripts/publish.py` writes the manifests and publishes the releases. A region that failed keeps its previous build. Releases nothing links to any more are deleted.
+1. `scripts/plan.py` notes the date and this week's planet files.
+2. `scripts/filter.sh` streams the weekly planet from the [AWS Open Data](https://registry.opendata.aws/osm/) bucket three times, as a runner has too little disk to keep it. It keeps what routing needs, administrative boundaries included, and stores it in a temporary release.
+3. `scripts/regions.py` counts the routing nodes per 0.1° cell and starts with one region per country. A region with more than 35 million nodes, about a 1.5 GB extract, is split into its next level of boundaries, such as states. Regions that others already cover, such as a kingdom around its countries, are left out.
+4. Cut jobs split the routing world into pieces of neighbouring regions, three per job, as each piece takes about 4 GB of memory.
+5. Build jobs take batches of neighbouring regions from their piece. They build each routing graph from its region plus the margin, and cut its map from the OpenFreeMap planet.
+6. `scripts/publish.py` writes `index.json` and publishes the releases. A region that failed keeps its previous build. Releases nothing links to any more are deleted.
 
-To build only some regions, start the workflow by hand with their Geofabrik ids, such as `luxembourg,baden-wuerttemberg`.
+To build only some regions, start the workflow by hand with their ids, such as `lu,de-bw`.
 
 ## Local runs
 
 ```sh
 nix develop
-python3 scripts/plan.py --out plan --only luxembourg
+python3 scripts/plan.py --out plan
 scripts/timezones.sh plan
 ```
+
+`scripts/regions.py plan WORLD.osm.pbf` then chooses the regions from any routing extract made by `scripts/filter.sh`.
 
 ## Licences
 
