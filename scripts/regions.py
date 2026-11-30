@@ -64,7 +64,7 @@ WORLD = box(-180, -90, 180, 90)
 
 
 class Cells:
-    """Routing nodes counted per grid cell, to weigh any outline by the data inside it."""
+    """Road nodes counted per grid cell, to weigh any outline by the data inside it."""
 
     def __init__(self, world):
         connection = duckdb.connect()
@@ -124,6 +124,16 @@ class Area:
         if self._nodes is None:
             self._nodes = self._all_cells.count(self.cells)
         return self._nodes
+
+
+def roads(world, directory):
+    """The ways Valhalla routes on with their nodes, without the boundaries that make roadless areas look full."""
+    path = directory / "roads.osm.pbf"
+    subprocess.run(
+        ["osmium", "tags-filter", "--overwrite", "-o", path, world, "w/highway", "w/route=ferry,shuttle_train"],
+        check=True,
+    )
+    return path
 
 
 def boundaries(world, directory):
@@ -267,8 +277,8 @@ def main():
     args = parser.parse_args()
     only = {region for region in args.only.split(",") if region}
 
-    cells = Cells(args.world)
     with tempfile.TemporaryDirectory() as directory:
+        cells = Cells(roads(args.world, Path(directory)))
         areas = [
             Area.of(properties, geometry, cells) for properties, geometry in boundaries(args.world, Path(directory))
         ]
@@ -277,7 +287,8 @@ def main():
     for country in (area for area in areas if area.level == 2):
         country.country = country.id
         world += chooser.split(country)
-    world = without_covered(world, cells)
+    # Valhalla cannot build a graph for an area without roads.
+    world = without_covered([region for region in world if region.nodes], cells)
     seen = set()
     for region in sorted(world, key=lambda region: region.osm_id):
         if region.id in seen:
