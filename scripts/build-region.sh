@@ -7,12 +7,13 @@ slug=$2
 piece=$3
 out=$4
 
-entry=$(jq --arg slug "$slug" '.regions[] | select(.slug == $slug)' "$plan/regions.json")
 planet=$(jq -r '.planet' "$plan/regions.json")
 map_version=$(jq -r '.mapVersion' "$plan/regions.json")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
+# The entry holds the outline, which can exceed the argument size limit, so it stays in a file.
+jq --arg slug "$slug" '.regions[] | select(.slug == $slug)' "$plan/regions.json" >"$work/entry.json"
 
 osm_date=$(osmium fileinfo -g header.option.osmosis_replication_timestamp "$piece" || true)
 osmium extract --overwrite -s smart -S types=multipolygon,boundary -p "$plan/outlines/$slug.routing.geojson" \
@@ -38,6 +39,6 @@ file_info() {
   jq -n --arg name "$(basename "$1")" --argjson size "$(stat -c %s "$1")" --arg sha256 "$(sha256sum "$1" | cut -d' ' -f1)" \
     '{name: $name, size: $size, sha256: $sha256}'
 }
-jq -n --argjson entry "$entry" --arg osmDate "$osm_date" --arg mapVersion "$map_version" \
+jq --arg osmDate "$osm_date" --arg mapVersion "$map_version" \
   --argjson map "$(file_info "$out/$slug.pmtiles")" --argjson routing "$(file_info "$out/$slug.valhalla.tar.zst")" \
-  '$entry + {osmDate: $osmDate, mapVersion: $mapVersion, map: $map, routing: $routing}' >"$out/$slug.json"
+  '. + {osmDate: $osmDate, mapVersion: $mapVersion, map: $map, routing: $routing}' "$work/entry.json" >"$out/$slug.json"
