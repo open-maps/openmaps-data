@@ -6,6 +6,9 @@ plan=$1
 slug=$2
 piece=$3
 out=$4
+here=$(dirname "$0")
+# shellcheck source=scripts/common.sh
+. "$here/common.sh"
 
 planet=$(jq -r '.planet' "$plan/regions.json")
 map_version=$(jq -r '.mapVersion' "$plan/regions.json")
@@ -35,10 +38,23 @@ zstd -19 --long=27 -T0 --rm -q "$work/$slug.valhalla.tar" -o "$out/$slug.valhall
 pmtiles extract "$planet" "$out/$slug.pmtiles" \
   --region="$plan/outlines/$slug.map.geojson" --minzoom=8 --maxzoom=14 --download-threads=4
 
+# Describes FILE in INFO, splitting it into parts first when it is too large for a release.
 file_info() {
-  jq -n --arg name "$(basename "$1")" --argjson size "$(stat -c %s "$1")" --arg sha256 "$(sha256sum "$1" | cut -d' ' -f1)" \
-    '{name: $name, size: $size, sha256: $sha256}'
+  local file=$1 info=$2
+  jq -n --arg name "$(basename "$file")" --argjson size "$(stat -c %s "$file")" \
+    --arg sha256 "$(sha256sum "$file" | cut -d' ' -f1)" '{name: $name, size: $size, sha256: $sha256}' >"$info"
+  if [ "$(stat -c %s "$file")" -gt "$(numfmt --from=iec "$part_size")" ]; then
+    split -b "$part_size" -d -a 3 "$file" "$file.part"
+    rm "$file"
+    for part in "$file".part*; do
+      jq -n --arg name "$(basename "$part")" --argjson size "$(stat -c %s "$part")" '{name: $name, size: $size}'
+    done | jq -s . >"$work/parts.json"
+    jq --slurpfile parts "$work/parts.json" '. + {parts: $parts[0]}' "$info" >"$info.new"
+    mv "$info.new" "$info"
+  fi
 }
+file_info "$out/$slug.pmtiles" "$work/map.json"
+file_info "$out/$slug.valhalla.tar.zst" "$work/routing.json"
 jq --arg osmDate "$osm_date" --arg mapVersion "$map_version" \
-  --argjson map "$(file_info "$out/$slug.pmtiles")" --argjson routing "$(file_info "$out/$slug.valhalla.tar.zst")" \
-  '. + {osmDate: $osmDate, mapVersion: $mapVersion, map: $map, routing: $routing}' "$work/entry.json" >"$out/$slug.json"
+  --slurpfile map "$work/map.json" --slurpfile routing "$work/routing.json" \
+  '. + {osmDate: $osmDate, mapVersion: $mapVersion, map: $map[0], routing: $routing[0]}' "$work/entry.json" >"$out/$slug.json"

@@ -2,3 +2,4 @@ plan/
 out/
 overview/
 *.tar.zst
+__pycache__/

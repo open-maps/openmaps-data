@@ -31,6 +31,18 @@ def tag_of(url):
     return url.split("/")[-2]
 
 
+def add_urls(tag, file):
+    """Points the file, or each of its parts when it was too large for one release file, at the release."""
+    for part in file.get("parts", []):
+        part["url"] = download_url(tag, part["name"])
+    if "parts" not in file:
+        file["url"] = download_url(tag, file["name"])
+
+
+def urls(file):
+    return [part["url"] for part in file["parts"]] if "parts" in file else [file["url"]]
+
+
 def fetch_json(url):
     with urllib.request.urlopen(url, timeout=60) as response:
         return json.load(response)
@@ -83,7 +95,7 @@ def main():
         region = built[tag].get(planned["id"])
         if region is not None:
             for kind in ("map", "routing"):
-                region[kind]["url"] = download_url(tag, region[kind]["name"])
+                add_urls(tag, region[kind])
             regions[planned["id"]] = region
         elif planned["id"] in regions:
             print(f"::warning::{planned['id']} failed, keeping its build from {regions[planned['id']]['osmDate']}")
@@ -106,7 +118,7 @@ def main():
 
     referenced = {world_tag}
     for region in regions.values():
-        referenced.update(tag_of(region[kind]["url"]) for kind in ("map", "routing"))
+        referenced.update(tag_of(url) for kind in ("map", "routing") for url in urls(region[kind]))
     listed = json.loads(gh("release", "list", "--limit", "1000", "--json", "tagName,isDraft"))
     # open-road-incidents fetches the newest published graph, so it stays until a newer one is out.
     published_ori = sorted(r["tagName"] for r in listed if r["tagName"].startswith("ori-") and not r["isDraft"])

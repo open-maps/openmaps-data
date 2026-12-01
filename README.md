@@ -9,7 +9,7 @@ Each region comes as two files:
 
 `world.pmtiles` holds the whole world up to zoom 7.
 
-The app reads `index.json` from the latest release. It lists every region with its country, outline, file sizes, SHA-256 checksums and the date of its OpenStreetMap data. Region ids are ISO 3166 codes such as `lu` or `de-by`, or `r` and the OSM relation id where a boundary has no code.
+The app reads `index.json` from the latest release. It lists every region with its country, outline, file sizes, SHA-256 checksums and the date of its OpenStreetMap data. A file over GitHub's 2 GiB limit is listed as `parts` to download in order and join, and the checksum covers the joined file. Region ids are ISO 3166 codes such as `lu` or `de-by`, or `r` and the OSM relation id where a boundary has no code.
 
 ## How a run works
 
