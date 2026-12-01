@@ -19,10 +19,13 @@ download_parts "$staging" "piece-$piece.osm.pbf" "$work/piece.osm.pbf"
 failed=0
 for slug in $(jq -r --arg batch "$batch" '.batches[] | select(.id == $batch) | .regions[]' "$plan/regions.json"); do
   release=$(jq -r --arg slug "$slug" '.regions[] | select(.slug == $slug) | .release' "$plan/regions.json")
-  if "$here/build-region.sh" "$plan" "$slug" "$work/piece.osm.pbf" "$out"; then
-    gh release upload "$release-$date" "$out/$slug.pmtiles" "$out/$slug.valhalla.tar.zst" "$out/$slug.json" --clobber
-  else
+  if ! "$here/build-region.sh" "$plan" "$slug" "$work/piece.osm.pbf" "$out"; then
     echo "::error::Building $slug failed"
+    failed=1
+  # The fragment goes up last, since publish lists every region whose fragment it finds.
+  elif ! gh release upload "$release-$date" "$out/$slug.pmtiles" "$out/$slug.valhalla.tar.zst" --clobber ||
+    ! gh release upload "$release-$date" "$out/$slug.json" --clobber; then
+    echo "::error::Uploading $slug failed"
     failed=1
   fi
   rm -f "$out"/*
