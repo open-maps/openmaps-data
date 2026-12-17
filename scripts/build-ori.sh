@@ -48,5 +48,5 @@ done
 jq -n --arg date "$(jq -r .date "$plan/regions.json")" --argjson files "$(printf '%s\n' "${files[@]}" | jq -s .)" \
   '{date: $date, files: $files}' >"$work/out/ori.json"
 
-gh release upload "$release" "$work"/out/* --clobber
+retry gh release upload "$release" "$work"/out/* --clobber
 gh release edit "$release" --draft=false --latest=false

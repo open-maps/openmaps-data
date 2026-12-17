@@ -23,8 +23,8 @@ for slug in $(jq -r --arg batch "$batch" '.batches[] | select(.id == $batch) | .
     echo "::error::Building $slug failed"
     failed=1
   # The fragment goes up last, since publish lists every region whose fragment it finds.
-  elif ! gh release upload "$release-$date" "$out/$slug".pmtiles* "$out/$slug".valhalla.tar.zst* --clobber ||
-    ! gh release upload "$release-$date" "$out/$slug.json" --clobber; then
+  elif ! retry gh release upload "$release-$date" "$out/$slug".pmtiles* "$out/$slug".valhalla.tar.zst* --clobber ||
+    ! retry gh release upload "$release-$date" "$out/$slug.json" --clobber; then
     echo "::error::Uploading $slug failed"
     failed=1
   fi
